@@ -21,7 +21,9 @@ jobs:
 
   publish:
     needs: test
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    # GitHub's github-pages environment currently lets only the working branch publish.
+    # Once main is added under Settings > Environments, remove the second branch here.
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/claude/project-thread-cyynop')
     runs-on: ubuntu-latest
     permissions: { contents: write, pages: write, id-token: write }
     concurrency: { group: pages }
