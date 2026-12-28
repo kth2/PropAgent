@@ -1,6 +1,6 @@
 // Fresh copy when online, saved copy when offline or slow.
-const CACHE = 'propagent-2';
-const FILES = ['./', 'index.html', 'style.css', 'font.woff2', 'manifest.webmanifest', 'js/app.js', 'js/estimate.js', 'js/money.js', 'js/advice.js', 'js/guide.js', 'data/penang.json', 'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png'];
+const CACHE = 'propagent-3';
+const FILES = ['./', 'index.html', 'style.css', 'font.woff2', 'manifest.webmanifest', 'js/app.js', 'js/estimate.js', 'js/money.js', 'js/advice.js', 'js/help.js', 'js/plan.js', 'js/guide.js', 'data/penang.json', 'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png'];
 self.addEventListener('install', (e) => { self.skipWaiting(); e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES.map((f) => new Request(f, { cache: 'reload' }))))); });
 self.addEventListener('activate', (e) => e.waitUntil(caches.keys().then((k) => Promise.all(k.filter((n) => n.startsWith('propagent-') && n !== CACHE).map((n) => caches.delete(n)))).then(() => self.clients.claim())));
 self.addEventListener('fetch', (e) => {

@@ -1,6 +1,6 @@
 // Plain-language content for the Guide tab and the per-home checklist.
 export const STEPS = [
-  ['Set your limit', 'Fill in the Budget tab. Know your highest price before you look at any home, so a nice kitchen cannot move it.'],
+  ['Set your limit', 'Fill in the Plan tab. Know your highest price before you look at any home, so a nice kitchen cannot move it.'],
   ['Check your credit record', 'Banks read your CCRIS report, a Bank Negara record of your loans and late payments. You can request it free online through Bank Negara’s eCCRIS.'],
   ['Ask banks what they would lend', 'Ask two or three banks for a pre-approval, an early answer on your loan size. Most of this happens by phone, email or app.'],
   ['Shortlist from home', 'Use Prices to find schemes you can afford. Then look at live listings, Street View and video tours.'],
@@ -25,6 +25,10 @@ export const TERMS = [
   ['Margin of financing', 'The share of the price the bank lends, up to 90% for most first homes. You pay the rest, called the down payment.'],
   ['DSR', 'Debt service ratio: all your monthly loan payments divided by your income. Each bank has its own limit.'],
   ['OPR', 'Bank Negara’s policy rate. Most home loans float with it, so your instalment can go up or down.'],
+  ['Akaun Sejahtera', 'The EPF account you can use for a home before retirement. It used to be called Account 2. EPF pays only after you sign the SPA.'],
+  ['Emergency fund', 'Money you do not touch for the home, enough to live and pay all loans for some months if your pay stops.'],
+  ['Loan guarantee', 'The government or Cagamas promises to cover part of the bank’s loss, so the bank may lend more. You still owe the whole loan.'],
+  ['Gazette', 'The official paper where a government order becomes law. A Budget promise is not final until then.'],
   ['Stamp duty', 'A tax on the transfer paper (MOT) and on the loan agreement. First-home buyers can get relief.'],
   ['MOT', 'Memorandum of transfer, the form that puts the home in your name.'],
   ['Low-cost and affordable units', 'Homes with price control. There can be rules on who may buy and when they can be resold. Have a lawyer confirm that you qualify before you pay anything.'],
