@@ -1,12 +1,14 @@
 // Buying costs and loan sums for a Malaysian citizen. Sources and dates are listed in the README.
 export const RATES = {
-  checked: '2026-12-25',
+  checked: '2026-12-28',
   opr: 2.75,
   transferTiers: [[100000, 0.01], [500000, 0.02], [1000000, 0.03], [Infinity, 0.04]],
   loanDuty: 0.005,
   legalTiers: [[500000, 0.0125], [7500000, 0.01]], // Solicitors' Remuneration Order 2023, most a lawyer may charge
   legalMinimum: 500,
   serviceTax: 0.08,
+  smallFees: 2000, // bank valuation, searches and copies: a rough guess
+  maxYears: 35, maxAge: 70, // usual limits for a home loan
 };
 
 const tiered = (amount, tiers) => { let sum = 0, from = 0; for (const [to, rate] of tiers) { if (amount > from) sum += (Math.min(amount, to) - from) * rate; from = to; } return sum; };
@@ -15,7 +17,8 @@ export const legalFee = (amount) => (amount > 0 ? Math.max(RATES.legalMinimum, t
 
 // First-home relief. SPA signed up to 31 Dec 2026: full relief to RM500,000, nothing above.
 // SPA signed 2027 to 2030, as announced in Budget 2027: also half relief on the part from RM500,000 to RM750,000.
-// The announcement does not spell out how the split works for the loan, so the same share of the price is used.
+// LHDN's published example splits the loan the same way but uses a loan equal to the price. For a smaller loan
+// the same share of the price is used, which gives the slightly higher duty.
 export function stampDuty(price, loan, { firstHome, year }) {
   const transfer = transferDuty(price), loanDuty = loan * RATES.loanDuty;
   const full = { transfer, loan: loanDuty, saved: 0, note: 'none' };
@@ -37,23 +40,14 @@ export function loanFor(monthly, ratePct, years) {
   return r ? (monthly * (1 - (1 + r) ** -n)) / r : monthly * n;
 }
 
+// `signing` is due by the day the SPA is signed. `later` falls between signing and moving in.
 export function upfront(price, { loanPct, firstHome, year, extras = 0 }) {
   const loan = price * loanPct / 100, duty = stampDuty(price, loan, { firstHome, year });
-  const legal = (legalFee(price) + legalFee(loan)) * (1 + RATES.serviceTax);
-  const down = price - loan;
-  return { loan, down, duty, legal, extras, total: down + duty.transfer + duty.loan + legal + extras };
+  const legal = (legalFee(price) + legalFee(loan)) * (1 + RATES.serviceTax), small = RATES.smallFees;
+  const down = price - loan, first = Math.min(down, price * 0.1);
+  const signing = first + legal + small, later = down - first + duty.transfer + duty.loan + extras;
+  return { loan, down, first, duty, legal, small, extras, signing, later, total: signing + later };
 }
 
-// Highest price that both the monthly limit and the cash in hand allow.
-export function maxPrice(b) {
-  const monthly = Math.max(0, b.income * b.dsr / 100 - b.debts);
-  const byLoan = b.loanPct > 0 ? loanFor(monthly, b.rate, b.years) / (b.loanPct / 100) : Infinity;
-  const fits = (p) => upfront(p, b).total <= b.savings;
-  // Costs jump at the relief limits, so search down in small steps from a coarse upper bound.
-  let byCash = 0;
-  for (let p = 5000; p <= 5000000; p += 5000) if (fits(p)) byCash = p;
-  const max = Math.floor(Math.min(byLoan, byCash) / 5000) * 5000;
-  // Below a relief limit the cash rule can fail just above it and pass again; make sure the answer itself passes.
-  let ok = max; while (ok > 0 && !fits(ok)) ok -= 5000;
-  return { max: ok, byLoan, byCash, monthly, limit: byLoan < byCash ? 'income' : 'cash' };
-}
+// EPF pays the gap between the price and the loan plus 10% of the price, or the whole Akaun Sejahtera, whichever is lower.
+export const epfAllowed = (price, loan, balance) => (balance >= 500 ? Math.min(balance, price - loan + price * 0.1) : 0);

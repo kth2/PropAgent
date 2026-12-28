@@ -55,16 +55,15 @@ export function estimate(data, target, now = data.meta.to) {
 const step = (v) => (v < 300000 ? 1000 : v < 1000000 ? 5000 : 10000);
 export const roundTo = (v, how = Math.round) => how(v / step(v)) * step(v);
 
-// Where to start, what to aim for, when to stop.
-// open: the lower end of the range. aim: the middle. stop: a little above the middle, and never above
-// the asking price or the buyer's own limit.
-export function offerPlan(est, asking, limit = Infinity) {
-  const cap = Math.min(asking || Infinity, limit || Infinity);
+// Where to start, what to aim for, when to stop, from the price alone. advice.js then applies the buyer's budget.
+// open: the lower end of the range. aim: the middle. stop: a little above the middle, never above the asking price.
+export function offerPlan(est, asking) {
+  const cap = asking || Infinity;
   const stop = Math.min(roundTo(est.mid * 1.03, Math.floor), cap);
   const aim = Math.min(roundTo(est.mid, Math.floor), stop);
   const open = Math.min(roundTo(est.low, Math.floor), aim);
   const gap = asking ? asking / est.mid - 1 : null;
   let verdict = 'none';
   if (asking) verdict = asking < est.low * 0.9 ? 'suspicious' : asking < est.low ? 'low' : asking <= est.mid * 1.03 ? 'fair' : asking <= est.high ? 'upper' : 'high';
-  return { open, aim, stop, gap, verdict, limited: limit < est.mid * 1.03 && limit < (asking || Infinity), far: asking ? open < asking * 0.8 : false };
+  return { open, aim, stop, gap, verdict, far: asking ? open < asking * 0.8 : false };
 }
