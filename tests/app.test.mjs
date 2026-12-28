@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { estimate, offerPlan, quantile, S } from '../app/js/estimate.js';
 import { transferDuty, legalFee, stampDuty, instalment, loanFor, maxPrice, upfront } from '../app/js/money.js';
+import { advise, assess, highestFit } from '../app/js/advice.js';
 import { toRecords, pack, cleanScheme } from '../scripts/lib-napic.mjs';
 
 const data = JSON.parse(await readFile(new URL('../app/data/penang.json', import.meta.url)));
@@ -31,11 +32,10 @@ test('estimate uses only same-scheme sales when there are enough, and none from 
   assert.equal(e.count, 5); assert.ok(e.mid > 490000 && e.mid < 510000); assert.ok(e.low < e.mid && e.mid < e.high);
   assert.equal(estimate(d, { scheme: 0, type: 0, area: 900 }, 100), null);
 });
-test('offer plan is ordered and respects asking price and budget', () => {
+test('offer plan is ordered and respects the asking price', () => {
   const e = { low: 440000, mid: 500000, high: 560000 };
   let p = offerPlan(e, 600000); assert.ok(p.open <= p.aim && p.aim <= p.stop && p.stop < 600000); assert.equal(p.verdict, 'high');
   p = offerPlan(e, 420000); assert.equal(p.verdict, 'low'); assert.ok(p.stop <= 420000 && p.open <= p.stop);
-  p = offerPlan(e, 600000, 450000); assert.equal(p.stop, 450000); assert.ok(p.limited && p.open <= 450000);
   assert.equal(offerPlan(e, 300000).verdict, 'suspicious'); assert.equal(offerPlan(e, 0).verdict, 'none');
 });
 test('duty and fees match hand sums', () => {
@@ -53,4 +53,21 @@ test('loan sums agree with each other and the highest price is affordable', () =
   const b = { income: 7000, debts: 800, savings: 70000, dsr: 40, rate: 4, years: 35, loanPct: 90, extras: 10000, firstHome: true, year: 2027 };
   const m = maxPrice(b); assert.ok(m.max > 0); assert.ok(upfront(m.max, b).total <= 70000); assert.ok(instalment(m.max * 0.9, 4, 35) <= 2000.01);
   assert.equal(quantile([1, 2, 3], 0.5), 2);
+});
+
+test('the budget changes the advice', () => {
+  const e = { low: 440000, mid: 500000, high: 560000 }, base = { debts: 0, dsr: 40, rate: 4, years: 35, loanPct: 90, extras: 10000, firstHome: true, year: 2027 };
+  const rich = { ...base, income: 15000, savings: 200000 }, poor = { ...base, income: 3000, savings: 200000 }, noCash = { ...base, income: 15000, savings: 30000 };
+  assert.equal(advise(e, 500000, null).call, 'price');
+  assert.equal(advise(e, 500000, rich).call, 'go');
+  assert.equal(advise(e, 620000, rich).call, 'haggle');
+  assert.equal(advise(e, 300000, rich).call, 'careful');
+  for (const b of [poor, noCash]) { const d = advise(e, 500000, b); assert.equal(d.call, 'over'); assert.equal(d.plan, null); }
+  assert.ok(advise(e, 500000, poor).need.over > 0 && advise(e, 500000, poor).need.short === 0);
+  assert.ok(advise(e, 500000, noCash).need.short > 0 && advise(e, 500000, noCash).need.over === 0);
+  assert.equal(advise(e, 500000, { ...base, income: 5000, savings: 200000 }).call, 'tight');
+  const low = advise(e, 600000, { ...base, income: 4700, savings: 200000 });
+  assert.equal(low.call, 'lowonly'); assert.ok(low.plan.limited && low.plan.open <= low.plan.aim && low.plan.aim <= low.plan.stop && low.plan.stop < 500000);
+  assert.ok(assess(low.plan.stop, { ...base, income: 4700, savings: 200000 }).fits);
+  assert.equal(highestFit(500000, rich), 500000);
 });

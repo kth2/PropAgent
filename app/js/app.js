@@ -1,7 +1,9 @@
-import { estimate, offerPlan, roundTo, median, isHighRise, S } from './estimate.js';
+import { estimate, roundTo, median, isHighRise, S } from './estimate.js';
 import { RATES, instalment, maxPrice, upfront } from './money.js';
+import { advise, assess, budgetReady } from './advice.js';
 import { STEPS, TERMS, CHECKS } from './guide.js';
 
+const VERSION = '28 December 2026';
 const SQFT = 10.7639;
 const $ = (q, el = document) => el.querySelector(q);
 const view = $('#view');
@@ -22,7 +24,7 @@ const GROUPS = { all: ['All homes', null], condo: ['Condo or apartment', [0]], f
 
 /* saved on this phone */
 const KEY = 'propagent.v1';
-const blank = () => ({ find: { q: '', side: 'all', group: 'all', max: '', sort: 'sales' }, check: { scheme: '', type: '', size: '', built: '', ask: '' },
+const blank = () => ({ find: { q: '', side: 'all', group: 'all', max: '', sort: 'sales', fit: false }, check: { scheme: '', type: '', size: '', built: '', ask: '', done: false },
   budget: { income: '', debts: '', savings: '', dsr: 40, rate: 4, years: 35, loanPct: 90, extras: 10000, firstHome: true, year: 2027 }, homes: [] });
 function merge(saved) {
   const b = blank(); if (!saved || typeof saved !== 'object') return b;
@@ -50,7 +52,7 @@ const island = (i) => D.schemes[i][0] < 2;
 const recent = (list, months = 24) => list.filter((s) => s[S.ym] > D.meta.to - months);
 const psf = (list) => median(list.map((s) => s[S.price] / (s[S.area] * SQFT)));
 const typesIn = (i) => { const m = new Map(); for (const s of byScheme[i]) m.set(s[S.type], (m.get(s[S.type]) || 0) + 1); return [...m].sort((a, b) => b[1] - a[1]); };
-const budgetMax = () => (num(st.budget.income) && num(st.budget.savings) ? maxPrice(budgetNow()).max : 0);
+const myBudget = () => { const b = budgetNow(); return budgetReady(b) ? b : null; };
 const budgetNow = () => { const b = st.budget; return { ...b, income: num(b.income), debts: num(b.debts), savings: num(b.savings), dsr: num(b.dsr), rate: num(b.rate), years: num(b.years), loanPct: Math.min(95, num(b.loanPct)), extras: num(b.extras), year: num(b.year) }; };
 
 const opts = (o, sel) => o.map(([v, t]) => `<option value="${esc(v)}"${String(v) === String(sel) ? ' selected' : ''}>${esc(t)}</option>`).join('');
@@ -67,38 +69,55 @@ function houses() {
 }
 
 /* Prices */
+const calm = matchMedia('(prefers-reduced-motion: reduce)');
+const reveal = (el) => { document.activeElement?.blur(); el.scrollIntoView({ behavior: calm.matches ? 'auto' : 'smooth', block: 'start' }); };
+const mids = new Map(); // middle recent price for each scheme and kind of home
+function midOf(i, group) {
+  const k = group + i; if (mids.has(k)) return mids.get(k);
+  const want = GROUPS[group]?.[1], all = byScheme[i].filter((x) => !want || want.includes(x[S.type])), r = recent(all), use = r.length >= 3 ? r : all;
+  const v = all.length ? { i, m: median(use.map((x) => x[S.price])), n: r.length, thin: r.length < 3, kinds: [...new Set(use.map((x) => x[S.type]))] } : null;
+  mids.set(k, v); return v;
+}
+const fitWord = (price, b) => { const a = assess(price, b); return a.fits ? (a.tight ? '<span class="ok">Fits, but tight</span>' : '<span class="ok">Fits your budget</span>') : `<span class="bad">Over your budget</span>`; };
 let shown = 30;
 function explore() {
-  const f = st.find;
+  const f = st.find, b = myBudget();
   view.innerHTML = `<div class="hero"><div><h1>What Penang homes really sold for</h1><p>${D.meta.count.toLocaleString()} government sale records, ${month(D.meta.from)} to ${month(D.meta.to)}.</p>${houses()}</div></div>
-  <section><div class="grid">
-    <label class="wide" for="q">Search a scheme or building<input id="q" type="search" autocomplete="off" placeholder="For example, Bayan Baru" value="${esc(f.q)}"></label>
+  <section><form id="sf"><div class="grid">
+    <label class="wide" for="q">Scheme or building name<input id="q" type="search" enterkeyhint="search" autocomplete="off" placeholder="For example, Bayan Baru" value="${esc(f.q)}"></label>
     <label for="side">Where<select id="side">${opts([['all', 'All Penang'], ['island', 'Island'], ['main', 'Mainland']], f.side)}</select></label>
     <label for="group">Kind of home<select id="group">${opts(Object.entries(GROUPS).map(([k, v]) => [k, v[0]]), f.group)}</select></label>
     ${field('max', 'Highest price (RM)', f.max)}
     <label for="sort">Sort by<select id="sort">${opts([['sales', 'Most sales'], ['low', 'Lowest price'], ['high', 'Highest price']], f.sort)}</select></label>
-  </div></section><section id="out"></section>`;
-  const read = () => { for (const k of ['q', 'side', 'group', 'max', 'sort']) f[k] = $('#' + k).value; save(); shown = 30; results(); };
-  $('.grid').addEventListener('input', read); results();
+    ${b ? `<label class="tick wide"><input type="checkbox" id="fit"${f.fit ? ' checked' : ''}>Only show homes that fit my budget</label>` : '<p class="wide soft" style="margin:0"><a href="#budget">Add your budget</a> to see which homes you can afford.</p>'}
+    <button class="main full wide" id="go">Search</button></div><p class="hint" id="hint" role="status"></p></form></section><section id="out"></section>`;
+  $('#sf').addEventListener('input', () => { $('#hint').textContent = 'Tap Search to update the results.'; });
+  $('#sf').addEventListener('submit', (e) => {
+    e.preventDefault(); for (const k of ['q', 'side', 'group', 'max', 'sort']) f[k] = $('#' + k).value; f.fit = !!$('#fit')?.checked;
+    save(); shown = 30; $('#hint').textContent = ''; const n = results(); toast(n ? `Search done: ${n.toLocaleString()} found` : 'Search done: nothing found'); reveal($('#out'));
+  });
+  results();
 }
 function results() {
-  const f = st.find, want = GROUPS[f.group]?.[1], max = num(f.max), q = f.q.trim().toUpperCase().split(/\s+/).filter(Boolean);
-  let rows = [], few = 0;
+  const f = st.find, b = myBudget(), max = num(f.max), q = f.q.trim().toUpperCase().split(/\s+/).filter(Boolean);
+  let rows = [], few = 0, dear = 0;
   D.schemes.forEach((s, i) => {
     if (f.side !== 'all' && island(i) !== (f.side === 'island')) return;
     if (q.length && !q.every((w) => s[2].includes(w))) return;
-    const all = byScheme[i].filter((x) => !want || want.includes(x[S.type])), r = recent(all);
-    if (!all.length) return;
-    if (r.length < 3) { if (!q.length) { few++; return; } }
-    const use = r.length >= 3 ? r : all, m = median(use.map((x) => x[S.price]));
-    if (max && m > max) return;
-    rows.push({ i, m, n: r.length, use, thin: r.length < 3 });
+    const r = midOf(i, f.group); if (!r) return;
+    if (r.thin && !q.length) { few++; return; }
+    if ((max && r.m > max) || (b && f.fit && !assess(r.m, b).fits)) { dear++; return; }
+    rows.push(r);
   });
-  rows.sort(f.sort === 'low' ? (a, b) => a.m - b.m : f.sort === 'high' ? (a, b) => b.m - a.m : (a, b) => b.n - a.n);
-  $('#out').innerHTML = `<h2>${rows.length} scheme${rows.length === 1 ? '' : 's'}</h2><p class="soft">Middle price of sales in the last 24 months${few ? `. ${few.toLocaleString()} schemes with fewer than 3 recent sales are hidden. Search by name to see them` : ''}.</p>
-  <ul class="list">${rows.slice(0, shown).map((r) => { const t = new Set(r.use.map((x) => x[S.type])); return `<li><a class="pick" href="#scheme-${r.i}"><b>${esc(nameOf(r.i))}</b><b class="num">${rm(r.m)}</b><small>${esc(areaOf(r.i))}. ${t.size > 1 ? 'Mixed home types' : TYPE[[...t][0]]}</small><small class="num">${r.thin ? 'older sales' : r.n + ' sales'}</small></a></li>`; }).join('')}</ul>
-  ${rows.length > shown ? '<div class="acts"><button id="more">Show more</button></div>' : ''}${rows.length ? '' : '<p>Nothing matches. Try a shorter name or a higher price.</p>'}`;
+  rows.sort(f.sort === 'low' ? (x, y) => x.m - y.m : f.sort === 'high' ? (x, y) => y.m - x.m : (x, y) => y.n - x.n);
+  const what = [f.q.trim() && `named “${f.q.trim()}”`, f.group !== 'all' && GROUPS[f.group][0].toLowerCase(), f.side !== 'all' && (f.side === 'island' ? 'on the island' : 'on the mainland'), max && `up to ${rm(max)}`, b && f.fit && 'within your budget'].filter(Boolean).join(', ');
+  $('#out').innerHTML = rows.length ? `<h2>${rows.length.toLocaleString()} scheme${rows.length === 1 ? '' : 's'} found</h2><p class="soft">${what ? `Showing: ${esc(what)}. ` : ''}Prices are the middle price of sales in the last 24 months.${few ? ` ${few.toLocaleString()} schemes with fewer than 3 recent sales are hidden. Search by name to see them.` : ''}</p>
+  <ul class="list">${rows.slice(0, shown).map((r) => `<li><a class="pick" href="#scheme-${r.i}"><b>${esc(nameOf(r.i))}</b><b class="num">${rm(r.m)}</b><small>${esc(areaOf(r.i))}. ${r.kinds.length > 1 ? 'Mixed home types' : TYPE[r.kinds[0]]}</small><small class="num">${r.thin ? 'older sales' : r.n + ' sales'}</small>${b ? `<small>${fitWord(r.m, b)}</small>` : ''}</a></li>`).join('')}</ul>
+  ${rows.length > shown ? '<div class="acts"><button id="more">Show more</button></div>' : ''}`
+    : `<h2>Nothing found</h2><p>We searched the records${what ? ` for homes ${esc(what)}` : ''} and found no match.${dear ? ` ${dear.toLocaleString()} matched but cost more than your limit.` : q.length ? ' Try part of the name. Very new or rarely sold buildings may not be in the records.' : ''}</p><div class="acts"><button id="clear">Clear the search</button></div>`;
   $('#more')?.addEventListener('click', () => { shown += 40; results(); });
+  $('#clear')?.addEventListener('click', () => { st.find = blank().find; save(); shown = 30; explore(); });
+  return rows.length;
 }
 
 /* One scheme */
@@ -113,6 +132,7 @@ function scheme(i) {
   ${types.length > 1 ? `<label for="stype">Kind of home<select id="stype">${opts(types.map(([t, n]) => [t, `${TYPE[t]} (${n} sales)`]), schemeType)}</select></label>` : `<p>${TYPE[schemeType]}</p>`}
   <p style="margin-top:16px" class="soft">Middle sale price, ${r.length >= 3 ? 'last 24 months' : 'all years, as there are few recent sales'}</p><div class="big">${rm(median(use.map((s) => s[S.price])))}</div>
   <p style="margin-top:8px">${use.length} sale${use.length === 1 ? '' : 's'}. ${high ? 'Unit size' : 'Land size'} about ${Math.round(median(sizes)).toLocaleString()} sq ft${high ? `, around RM ${Math.round(psf(use))} per sq ft` : ''}. ${lease === all.length ? 'Leasehold.' : lease ? 'Some leasehold, some freehold.' : 'Freehold.'}</p>
+  ${budgetLine(median(use.map((s) => s[S.price])))}
   <div class="acts"><a class="btn main" id="tocheck" href="#check">Check a home here</a></div></section>
   <section><h2>Every sale since ${month(D.meta.from)}</h2><div class="chart" id="chart"></div><p class="tip" id="tip" aria-live="polite">Tap a dot to see that sale. Red lines show each year’s middle price.</p></section>
   <section><h2>Latest sales</h2><table><thead><tr><th>Month</th><th>${high ? 'Floor' : 'Built-up'}</th><th class="num">${high ? 'Size' : 'Land'}</th><th class="num">Price</th></tr></thead><tbody>
@@ -121,7 +141,7 @@ function scheme(i) {
     ['Map and Street View', `https://www.google.com/maps/search/?api=1&query=${ask}`], ['Video tours', `https://www.youtube.com/results?search_query=${ask}`], ['Flood or landslide news', `https://www.google.com/search?q=${ask}+flood+OR+landslide+OR+banjir`]].map(([t, u]) => `<li><a class="pick" href="${u}" target="_blank" rel="noopener">${t}</a></li>`).join('')}</ul>
   <p class="soft" style="margin-top:12px">Listing sites show asking prices, which are often higher than what homes sell for.</p></section>`;
   $('#stype')?.addEventListener('change', (e) => { schemeType = Number(e.target.value); scheme(i); });
-  $('#tocheck').addEventListener('click', () => { Object.assign(st.check, { scheme: keyOf(i), type: schemeType, size: Math.round(median(sizes)), built: '', ask: '' }); save(); });
+  $('#tocheck').addEventListener('click', () => { Object.assign(st.check, { scheme: keyOf(i), type: schemeType, size: Math.round(median(sizes)), built: '', ask: '', done: false }); save(); });
   chart($('#chart'), all, high);
 }
 let chartWatch;
@@ -151,35 +171,80 @@ function chart(box, sales, high) {
 
 /* Offer */
 const VERDICT = {
-  suspicious: ['Much cheaper than usual', 'Homes like this rarely sell so low. Ask why before anything else. It could be damage, unpaid bills, an auction, a price-controlled unit or a fake listing.'],
-  low: ['Priced below similar sales', 'This looks good value, if the condition is fine. Ask why the owner is selling.'],
-  fair: ['Fair asking price', 'The price is in line with similar sales. You can still start lower.'],
-  upper: ['A little high', 'The price is above the middle of similar sales. Ask what justifies it, such as a renovation or a better floor.'],
-  high: ['Asking too much', 'Similar homes have sold for clearly less. Negotiate firmly or move on.'],
-  none: ['What it is probably worth', 'Add the asking price to see if it is fair.'],
+  suspicious: ['Much cheaper than usual', 'Homes like this rarely sell so low. It could be damage, unpaid bills, an auction, a price-controlled unit or a fake listing.'],
+  low: ['Priced below similar sales', 'This looks good value if the condition is fine.'],
+  fair: ['Fair asking price', 'It is in line with similar sales. You can still start lower.'],
+  upper: ['Asking a little high', 'It is above the middle of similar sales. Ask what justifies it, such as a renovation or a better floor.'],
+  high: ['Asking too much', 'Similar homes have sold for clearly less.'],
+  none: ['No asking price given', 'Add it to see if the seller’s price is fair.'],
+};
+// One recommendation from both the price and the budget. The second value colours the heading.
+const CALL = {
+  over: ['Too expensive for your budget', 'no', 'Leave this one, even if the price is fair. A sensible opening offer is already more than you can afford.'],
+  careful: ['Be careful with this one', 'no', 'The price fits your budget, but it is strangely low. Find out why before you offer or pay anything.'],
+  lowonly: ['Only if you get it cheaply', '', 'You can afford a low offer, but not the usual price for this home. If the seller won’t come down, walk away.'],
+  haggle: ['Worth trying, if the price comes down', '', 'You can afford what this home is likely worth. Do not pay what the seller is asking.'],
+  tight: ['Possible, but tight for you', '', 'The price is reasonable and fits today. If loan rates rise by 1 point, the instalment would go over your limit.'],
+  go: ['Worth pursuing', 'yes', 'The price is reasonable and it fits your budget, even if loan rates rise by 1 point.'],
 };
 const GRADE = { good: 'Good evidence', fair: 'Fair evidence', weak: 'Weak evidence' };
 const targetOf = (c) => { const id = idOf.get(c.scheme); return id === undefined || c.type === '' || !num(c.size) ? null : { scheme: id, type: Number(c.type), area: num(c.size) / SQFT, floor: num(c.built) / SQFT }; };
+const callOf = (d) => (d.call === 'price' ? [VERDICT[d.verdict][0], { suspicious: 'no', high: 'no', low: 'yes', fair: 'yes' }[d.verdict] || '', VERDICT[d.verdict][1]] : d.call === 'go' && d.verdict === 'none' ? ['Fits your budget', 'yes', 'You can afford what this home is likely worth. Add the asking price to finish the advice.'] : CALL[d.call]);
+const share = (x) => Math.round(x * 100) + '%';
+const blocked = (a, b) => [a.over ? `the instalment would be about ${rm(a.over)} a month over your limit` : '', a.short ? `you would be about ${rm(a.short)} short of the cash needed at the start` : ''].filter(Boolean).join(', and ');
+
+function budgetLine(price) {
+  const b = myBudget(); if (!b) return '<p class="note"><a href="#budget">Add your budget</a> to see if you can afford a home here.</p>';
+  const a = assess(price, b);
+  return `<p class="note"><b>${a.fits ? (a.tight ? 'Fits your budget, but tight.' : 'Fits your budget.') : 'Over your budget.'}</b> At this price you would pay about ${rm(a.monthly)} a month and need about ${rm(a.cash)} in cash at the start.${a.fits ? '' : ` That means ${blocked(a, b)}.`}</p>`;
+}
+// The heading, the reasons and the price scale. Used for a new check and for a saved home.
+function adviceTop(e, ask, d) {
+  const [head, tone, text] = callOf(d), b = myBudget(), gap = ask ? ask / e.mid - 1 : 0, a = d.need || d.at?.aim;
+  return `<h2>${head}</h2><p>${text}</p><ul class="why">
+  <li><b>The price: ${VERDICT[d.verdict][0].toLowerCase()}</b>${ask ? `${rm(ask)} is ${gap >= 0.005 ? pct(gap) + ' above' : gap <= -0.005 ? pct(gap) + ' below' : 'the same as'} our middle estimate of about ${rm(roundTo(e.mid))}.` : `Our middle estimate is about ${rm(roundTo(e.mid))}.`}</li>
+  ${b ? `<li><b>Your budget: ${a.fits ? (a.tight ? 'fits, but tight' : 'fits') : 'does not fit'}</b>${a.fits ? `At ${rm(a.price)}, the instalment is about ${rm(a.monthly)} a month. ${b.debts ? "With your other loans that" : "That"} is ${share(a.share)} of your pay, and your limit is ${b.dsr}%. You would have about ${rm(a.left)} of your savings left.` : `Even at ${rm(a.price)}, ${blocked(a, b)}.`}</li>`
+    : '<li><b>Your budget: not included yet</b>Without it, this only judges the seller’s price, not whether you can afford it.</li>'}</ul>${scale(e, ask)}`;
+}
+function planBox(d) {
+  const p = d.plan; if (!p) return '';
+  return `<div class="plan"><div><strong>${rm(p.open)}</strong><small>Open here. Expect a counter-offer.</small></div><div><strong>${rm(p.aim)}</strong><small>Aim to agree at or below this.</small></div><div><strong>${rm(p.stop)}</strong><small>Stop here and walk away above it.</small></div></div>
+  ${p.limited ? '<p class="note">The stop price is set by your budget, not by the home’s value. Another buyer may be able to pay more. Do not stretch to match them.</p>' : ''}`;
+}
+function moneyBox(d, ask) {
+  if (!d.at) return '';
+  const cols = d.call === 'over' ? [['Lowest sensible offer', d.at.open]] : [['Opening', d.at.open], ['Aim', d.at.aim]]; if (d.at.ask) cols.push(['Asking', d.at.ask]);
+  const b = myBudget(), row = (t, fn) => `<tr><td>${t}</td>${cols.map(([, a]) => `<td class="num">${fn(a)}</td>`).join('')}</tr>`, n = (v) => Math.round(v).toLocaleString();
+  return `<section><h2>What it means for your money</h2><table class="money"><thead><tr><th>In RM</th>${cols.map(([t]) => `<th class="num">${t}</th>`).join('')}</tr></thead><tbody>
+  ${row('Price', (a) => n(a.price))}${row('Instalment a month', (a) => n(a.monthly))}${row(`Share of your pay, all loans (limit ${b.dsr}%)`, (a) => `<span class="${a.fitsPay ? '' : 'bad'}">${share(a.share)}</span>`)}${row('Cash needed at the start', (a) => n(a.cash))}${row('Your savings after that', (a) => (a.fitsCash ? n(a.left) : `<span class="bad">short ${n(a.short)}</span>`))}</tbody></table>
+  ${d.gapCash > 5000 ? `<p class="note">If you paid the full asking price and the bank valued the home at our estimate, you would need about ${rm(d.gapCash)} more in cash. Banks lend on the lower of the two figures.</p>` : ''}
+  <p class="soft" style="margin-top:12px">Based on the pay, loans and savings you entered. <a href="#budget">Change my budget</a></p></section>`;
+}
+const homesButton = '<div class="acts"><button class="main" data-afford>Show homes I can afford</button></div>';
 
 function check() {
-  const c = st.check, id = idOf.get(c.scheme);
-  view.innerHTML = `<section><h1>Is the price fair, and what should I offer?</h1><p>Copy the details from a listing. The answer updates as you type.</p>
-  <div class="grid"><label class="wide" for="cs">Scheme or building<input id="cs" type="search" autocomplete="off" placeholder="Type a name, then pick it" value="${esc(id === undefined ? '' : nameOf(id))}"></label><ul class="list wide" id="hits"></ul>
-  ${id === undefined ? '' : `<label class="wide" for="ct">Kind of home<select id="ct">${opts(typesIn(id).map(([t, n]) => [t, `${TYPE[t]} (${n} sales)`]), c.type)}</select></label>`}
-  <div class="wide grid" id="nums"></div></div></section><div id="ans"></div>`;
-  const nums = () => { const land = c.type !== '' && !isHighRise(Number(c.type)); $('#nums').innerHTML = field('cz', land ? 'Land size (sq ft)' : 'Size (sq ft)', c.size) + (land ? field('cb', 'Built-up (sq ft)', c.built, 'Optional') : '') + field('ca', 'Asking price (RM)', c.ask); };
-  nums();
-  $('#cs').addEventListener('input', (e) => {
-    const w = e.target.value.trim().toUpperCase().split(/\s+/).filter(Boolean);
-    const hit = w.join('').length < 2 ? [] : D.schemes.map((s, i) => i).filter((i) => w.every((k) => D.schemes[i][2].includes(k))).sort((a, b) => byScheme[b].length - byScheme[a].length).slice(0, 7);
-    $('#hits').innerHTML = hit.map((i) => `<li><button class="pick" data-i="${i}"><b>${esc(nameOf(i))}</b><small class="num">${byScheme[i].length} sales</small><small>${esc(areaOf(i))}</small></button></li>`).join('') || (w.length ? '<li><p class="soft" style="margin:10px 0">No scheme found. Try part of the name. Very new or rarely sold buildings may not be in the records.</p></li>' : '');
+  const c = st.check, id = idOf.get(c.scheme), land = c.type !== '' && !isHighRise(Number(c.type));
+  view.innerHTML = `<section><h1>Should I buy it, and what should I offer?</h1>${id === undefined ? `<p>First, find the scheme or building named in the listing.</p>
+  <form id="ff" class="find"><label for="cs">Scheme or building<input id="cs" type="search" enterkeyhint="search" autocomplete="off" placeholder="For example, Skyridge"></label><button class="main">Search</button></form><p class="hint" id="fh" role="status"></p><ul class="list" id="hits"></ul>`
+    : `<p>Copy the size and asking price from the listing, then tap the button.</p><div class="chosen"><div><b>${esc(nameOf(id))}</b><br><small>${esc(areaOf(id))}</small></div><button id="chg">Change</button></div>
+  <form id="cf" style="margin-top:16px"><div class="grid"><label class="wide" for="ct">Kind of home<select id="ct">${opts(typesIn(id).map(([t, n]) => [t, `${TYPE[t]} (${n} sales)`]), c.type)}</select></label>
+  ${field('cz', land ? 'Land size (sq ft)' : 'Size (sq ft)', c.size)}${land ? field('cb', 'Built-up (sq ft)', c.built, 'Optional') : ''}${field('ca', 'Asking price (RM)', c.ask)}<button class="main full wide">Check this home</button></div><p class="hint" id="ch" role="status"></p></form>`}</section><div id="ans"></div>`;
+  $('#ff')?.addEventListener('submit', (e) => {
+    e.preventDefault(); const raw = $('#cs').value.trim(), w = raw.toUpperCase().split(/\s+/).filter(Boolean), out = $('#hits'), say = $('#fh');
+    if (w.join('').length < 2) { out.innerHTML = ''; say.textContent = 'Type at least 2 letters of the name.'; return; }
+    const all = D.schemes.map((s, i) => i).filter((i) => w.every((k) => D.schemes[i][2].includes(k))).sort((x, y) => byScheme[y].length - byScheme[x].length), hit = all.slice(0, 20);
+    say.textContent = all.length ? `${all.length} found for “${raw}”${all.length > 20 ? ', showing the 20 with most sales' : ''}. Tap yours.` : `Nothing found for “${raw}”.`;
+    out.innerHTML = hit.map((i) => `<li><button type="button" class="pick" data-i="${i}"><b>${esc(nameOf(i))}</b><small class="num">${byScheme[i].length} sales</small><small>${esc(areaOf(i))}</small></button></li>`).join('') || '<li><p style="margin:10px 0">Try part of the name. Very new or rarely sold buildings may not be in the records.</p></li>';
+    reveal(say);
   });
-  $('#hits').addEventListener('click', (e) => { const b = e.target.closest('[data-i]'); if (!b) return; const i = Number(b.dataset.i); Object.assign(c, { scheme: keyOf(i), type: typesIn(i)[0][0], size: '', built: '', ask: '' }); save(); check(); $('#cz').focus(); });
-  $('#ct')?.addEventListener('change', (e) => { c.type = Number(e.target.value); c.built = ''; save(); nums(); answer(); });
-  $('#nums').addEventListener('input', () => { c.size = $('#cz').value; c.built = $('#cb')?.value || ''; c.ask = $('#ca').value; save(); answer(); });
-  answer();
+  $('#hits')?.addEventListener('click', (e) => { const b = e.target.closest('[data-i]'); if (!b) return; const i = Number(b.dataset.i); Object.assign(c, { scheme: keyOf(i), type: typesIn(i)[0][0], size: '', built: '', ask: '', done: false }); save(); check(); $('#cz').focus(); });
+  $('#chg')?.addEventListener('click', () => { Object.assign(c, blank().check); save(); check(); $('#cs').focus(); });
+  $('#ct')?.addEventListener('change', (e) => { Object.assign(c, { type: Number(e.target.value), built: '', done: false }); save(); check(); });
+  $('#cf')?.addEventListener('input', (e) => { if (e.target.id === 'ct') return; c.size = $('#cz').value; c.built = $('#cb')?.value || ''; c.ask = $('#ca').value; if (c.done) { c.done = false; $('#ans').innerHTML = ''; $('#ch').textContent = 'Details changed. Tap Check this home.'; } save(); });
+  $('#cf')?.addEventListener('submit', (e) => { e.preventDefault(); if (!num(c.size)) { $('#ch').textContent = 'Enter the size in square feet first.'; $('#cz').focus(); return; } $('#ch').textContent = ''; c.done = true; save(); answer(); reveal($('#ans')); });
+  if (c.done) answer();
 }
-function scale(e, ask, p) {
+function scale(e, ask) {
   const lo = Math.min(e.low, ask || e.low) * 0.93, hi = Math.max(e.high, ask || e.high) * 1.07, x = (v) => ((v - lo) / (hi - lo)) * 100, keep = (v) => Math.max(14, Math.min(86, x(v)));
   return `<div class="scale" role="img" aria-label="Likely range ${rm(e.low)} to ${rm(e.high)}${ask ? `, asking ${rm(ask)}` : ''}"><i></i><i class="in" style="left:${x(e.low)}%;right:${100 - x(e.high)}%"></i>
   <span class="lab" style="left:${keep(e.low)}%">${rmk(e.low)}</span><span class="lab" style="left:${Math.max(keep(e.low) + 28, keep(e.high))}%">${rmk(e.high)}</span>${ask ? `<u style="left:${x(ask)}%"></u><span class="ask" style="left:${Math.max(20, Math.min(80, x(ask)))}%">Asking ${rmk(ask)}</span>` : ''}</div>`;
@@ -187,22 +252,23 @@ function scale(e, ask, p) {
 function answer() {
   const c = st.check, t = targetOf(c), box = $('#ans');
   if (!t) { box.innerHTML = ''; return; }
-  const e = estimate(D, t);
-  if (!e) { box.innerHTML = `<section class="verdict"><h2>Not enough similar sales</h2><p>There are too few past sales of this kind and size to give an honest number. Check that the size is in square feet. If it is right, ask a bank or a registered valuer.</p></section>`; return; }
-  const ask = num(c.ask), limit = budgetMax(), p = offerPlan(e, ask, limit || Infinity), v = VERDICT[p.verdict], name = nameOf(t.scheme);
-  const offer = `Hi, I am interested in the ${TYPE[t.type].toLowerCase()} at ${name} (${num(c.size).toLocaleString()} sq ft${ask ? `, listed at ${rm(ask)}` : ''}).\n\nBased on recent recorded sales of similar homes there, I would like to offer ${rm(p.open)}, subject to my loan approval and a viewing.\n\nI prefer to discuss by message. Could you pass this to the owner and let me know? Thank you.`;
+  const e = estimate(D, t), ask = num(c.ask);
+  if (!e) { box.innerHTML = `<section class="verdict"><h2>Not enough similar sales</h2><p>There are too few past sales of this kind and size to give an honest price. Check that the size is in square feet. If it is right, ask a bank or a registered valuer.</p></section>${ask ? `<section><h2>Can you afford the asking price?</h2>${budgetLine(ask)}</section>` : ''}`; return; }
+  const b = myBudget(), d = advise(e, ask, b), name = nameOf(t.scheme), B = st.budget;
+  const offer = d.plan && `Hi, I am interested in the ${TYPE[t.type].toLowerCase()} at ${name} (${num(c.size).toLocaleString()} sq ft${ask ? `, listed at ${rm(ask)}` : ''}).\n\nBased on recent recorded sales of similar homes there, I would like to offer ${rm(d.plan.open)}, subject to my loan approval and a viewing.\n\nI prefer to discuss by message. Could you pass this to the owner and let me know? Thank you.`;
   const first = `Hi, I saw your listing at ${name}${ask ? ` for ${rm(ask)}` : ''}. Is it still available? I prefer WhatsApp to calls. Could you please send me:\n\n1. A video walk-through, including taps, ceilings and the view\n2. Freehold or leasehold, and the years left\n3. ${isHighRise(t.type) ? 'The monthly maintenance fee, and whether any bills are unpaid' : 'Any extension or renovation, and whether it was approved'}\n4. Whether the ${isHighRise(t.type) ? 'strata' : 'individual'} title is issued\n5. How long it has been for sale, and why the owner is selling\n6. Your REN number\n\nThank you.`;
-  box.innerHTML = `<section class="verdict" data-v="${p.verdict}"><h2>${v[0]}</h2><p>${v[1]}</p>
-  ${ask ? `<p>The asking price is <b>${p.gap >= 0.005 ? pct(p.gap) + ' above' : p.gap <= -0.005 ? pct(p.gap) + ' below' : 'the same as'}</b> the middle estimate of about ${rm(roundTo(e.mid))}.</p>` : `<p>The middle estimate is about <b>${rm(roundTo(e.mid))}</b>.</p>`}${scale(e, ask, p)}
-  <p><b>${GRADE[e.grade]}:</b> ${e.count} sales ${e.sameScheme ? `in ${esc(name)}` : 'nearby, not in this scheme'}, within ${Math.round(e.size * 100)}% of this size, over ${e.months < 70 ? e.months + ' months' : 'all years'}.</p></section>
-  <section><h2>Your offer plan</h2><div class="plan"><div><strong>${rm(p.open)}</strong><small>Open here. Expect a counter-offer.</small></div><div><strong>${rm(p.aim)}</strong><small>Aim to agree at or below this.</small></div><div><strong>${rm(p.stop)}</strong><small>Stop here and walk away above it.</small></div></div>
-  ${p.limited ? `<p class="note">Your stop price comes from your own budget of ${rm(limit)}. That is below what this home is likely worth, so it may be out of reach.</p>` : ''}
-  ${p.far ? '<p class="note">The opening offer is more than 20% under the asking price. The seller may ignore it. That is fine: it tells you they are not ready to sell at a market price.</p>' : ''}
+  box.innerHTML = `<section class="verdict" data-v="${callOf(d)[1]}">${adviceTop(e, ask, d)}
+  <p><b>${GRADE[e.grade]}:</b> ${e.count} sales ${e.sameScheme ? `in ${esc(name)}` : 'nearby, not in this scheme'}, within ${Math.round(e.size * 100)}% of this size, over ${e.months < 70 ? e.months + ' months' : 'all years'}.</p>${d.call === 'over' ? homesButton : ''}</section>
+  ${b ? '' : `<section><h2>Can you afford it?</h2><p>Add these three numbers and the advice above will change to fit you. They stay on your phone.</p><form id="qb"><div class="grid">${field('qi', 'Monthly take-home pay (RM)', B.income)}${field('qd', 'Monthly loan payments now (RM)', B.debts)}${field('qs', 'Savings for the purchase (RM)', B.savings, 'Keep an emergency fund out of this', 'wide')}<button class="main full wide">Include my budget</button></div><p class="hint" id="qh" role="status"></p></form></section>`}
+  ${moneyBox(d, ask)}
+  <section><h2>${d.plan ? 'Your offer plan' : 'No offer plan for this one'}</h2>${d.plan ? planBox(d) : '<p>We do not suggest an offer, because even a low one would go over your budget. A very low offer is unlikely to be accepted.</p>'}
+  ${d.plan?.far ? '<p class="note">The opening offer is more than 20% under the asking price. The seller may ignore it. That is fine: it tells you they are not ready to sell at a market price.</p>' : ''}
   ${t.type === 2 || t.type === 10 ? '<p class="note">Low-cost homes can have rules on who may buy and when they can be resold. Have a lawyer confirm that you qualify before you pay anything.</p>' : ''}
-  <p class="soft">When we tested this method on the last 12 months of sales, half of the estimates were within about 12% of the real price, and 4 in 5 within about 23%. It cannot see condition, renovation, view or tenure problems, so lower your offer for repairs.</p>
-  <div class="acts"><button class="main" id="keep">Save this home</button></div></section>
-  <section><h2>Messages you can copy</h2><h3>First questions</h3><pre id="m1">${esc(first)}</pre><button data-copy="m1">Copy questions</button><h3 style="margin-top:24px">Your offer</h3><pre id="m2">${esc(offer)}</pre><button data-copy="m2">Copy offer</button></section>
+  <p class="soft">When we tested the price estimate on the past year’s sales, half were within about 12% of the real price, and 4 in 5 within about 23%. It cannot see condition, renovation, view or tenure problems, so lower your offer for repairs.</p>
+  <div class="acts"><button class="${d.plan ? 'main' : ''}" id="keep">Save this home</button></div></section>
+  <section><h2>Messages you can copy</h2><h3>First questions</h3><pre id="m1">${esc(first)}</pre><button data-copy="m1">Copy questions</button>${offer ? `<h3 style="margin-top:24px">Your offer</h3><pre id="m2">${esc(offer)}</pre><button data-copy="m2">Copy offer</button>` : ''}</section>
   <section><h2>Sales behind this estimate</h2><table><thead><tr><th>Month</th>${e.sameScheme ? '' : '<th>Scheme</th>'}<th class="num">Size</th><th class="num">Price</th></tr></thead><tbody>${e.sales.slice(0, 15).map((s) => `<tr><td>${month(s[S.ym])}</td>${e.sameScheme ? '' : `<td>${esc(nameOf(s[S.scheme]))}</td>`}<td class="num">${Math.round(s[S.area] * SQFT).toLocaleString()} sq ft</td><td class="num">${rm(s[S.price])}</td></tr>`).join('')}</tbody></table>${e.count > 15 ? `<p class="soft" style="margin-top:10px">Showing the latest 15 of ${e.count}.</p>` : ''}</section>`;
+  $('#qb')?.addEventListener('submit', (ev) => { ev.preventDefault(); Object.assign(B, { income: $('#qi').value, debts: $('#qd').value, savings: $('#qs').value }); save(); if (!myBudget()) { $('#qh').textContent = 'Enter both your pay and your savings.'; return; } answer(); reveal(box); toast('Advice updated with your budget'); });
   $('#keep').addEventListener('click', () => {
     if (!ask) return toast('Add the asking price first');
     st.homes.unshift({ id: Date.now().toString(36), key: c.scheme, type: t.type, size: num(c.size), built: num(c.built), label: '', link: '', notes: '', asks: [[today(), ask]], checks: {}, seen: D.meta.to, seenCount: byScheme[t.scheme].filter((s) => s[S.type] === t.type).length });
@@ -215,8 +281,8 @@ const homeEst = (h) => { const t = targetOf({ scheme: h.key, type: h.type, size:
 const fresh = (h) => { const id = idOf.get(h.key); return id === undefined ? 0 : Math.max(0, byScheme[id].filter((s) => s[S.type] === h.type).length - (h.seenCount || 0)); };
 const homeName = (h) => h.label || title(h.key.split('|').slice(2).join('|'));
 function saved() {
-  view.innerHTML = `<section><h1>Homes you are following</h1>${st.homes.length ? `<ul class="list">${st.homes.map((h) => { const e = homeEst(h), a = h.asks.at(-1)[1], f = h.asks[0][1], p = e && offerPlan(e, a, budgetMax() || Infinity), n = fresh(h);
-    return `<li><a class="pick" href="#home-${h.id}"><b>${esc(homeName(h))}</b><b class="num">${rm(a)}</b><small>${TYPE[h.type]}, ${h.size.toLocaleString()} sq ft${n ? `. <b>${n} new sale${n > 1 ? 's' : ''} recorded</b>` : ''}</small><small class="num">${a !== f ? `${a < f ? 'down' : 'up'} ${pct(a / f - 1)}` : ''}</small><small>${p ? VERDICT[p.verdict][0] : 'Too few sales to judge'}</small><small class="num">${p ? 'open at ' + rmk(p.open) : ''}</small></a></li>`; }).join('')}</ul>`
+  view.innerHTML = `<section><h1>Homes you are following</h1>${st.homes.length ? `<ul class="list">${st.homes.map((h) => { const e = homeEst(h), a = h.asks.at(-1)[1], f = h.asks[0][1], d = e && advise(e, a, myBudget()), n = fresh(h);
+    return `<li><a class="pick" href="#home-${h.id}"><b>${esc(homeName(h))}</b><b class="num">${rm(a)}</b><small>${TYPE[h.type]}, ${h.size.toLocaleString()} sq ft${n ? `. <b>${n} new sale${n > 1 ? 's' : ''} recorded</b>` : ''}</small><small class="num">${a !== f ? `${a < f ? 'down' : 'up'} ${pct(a / f - 1)}` : ''}</small><small><b>${d ? callOf(d)[0] : 'Too few sales to judge'}</b></small><small class="num">${d?.plan ? 'open at ' + rmk(d.plan.open) : ''}</small></a></li>`; }).join('')}</ul>`
     : `<p>Nothing saved yet. When you find a listing you like, check it in Offer and tap “Save this home”. You can then record price changes, tick off checks and see new sales in the same scheme.</p><div class="acts"><a class="btn main" href="#check">Check a home</a></div>`}</section>
   <section><h2>Back up your list</h2><p class="soft">${storeOk ? 'Your homes and budget are stored only on this phone. Clearing browser data deletes them.' : 'This browser is blocking storage, so your list will be lost when you close the page.'} Copy a backup and keep it somewhere safe.</p><div class="acts"><button id="bk">Copy backup</button><button id="rs">Restore</button></div><div id="rbox"></div></section>`;
   $('#bk').addEventListener('click', () => copy(JSON.stringify(st), 'Backup copied'));
@@ -225,11 +291,12 @@ function saved() {
 }
 function home(id) {
   const h = st.homes.find((x) => x.id === id); if (!h) return go('saved');
-  const sid = idOf.get(h.key), e = homeEst(h), a = h.asks.at(-1)[1], p = e && offerPlan(e, a, budgetMax() || Infinity), n = fresh(h), latest = sid === undefined ? [] : byScheme[sid].filter((s) => s[S.type] === h.type).slice(0, 5);
+  const sid = idOf.get(h.key), e = homeEst(h), a = h.asks.at(-1)[1], d = e && advise(e, a, myBudget()), n = fresh(h), latest = sid === undefined ? [] : byScheme[sid].filter((s) => s[S.type] === h.type).slice(0, 5);
   const box = (k) => CHECKS.map(([w, t], i) => (w === k ? `<label class="tick"><input type="checkbox" data-c="${i}"${h.checks[i] ? ' checked' : ''}>${t}</label>` : '')).join('');
   const link = /^https?:\/\//i.test(h.link) ? h.link : '';
   view.innerHTML = `<section><p><a href="#saved">Saved homes</a></p><h1>${esc(homeName(h))}</h1><p class="soft">${TYPE[h.type]}, ${h.size.toLocaleString()} sq ft${sid === undefined ? '' : `. <a href="#scheme-${sid}">See the scheme</a>`}</p>
-  <p class="soft" style="margin:0">Asking price</p><div class="big">${rm(a)}</div>${p ? `<p style="margin-top:8px"><b>${VERDICT[p.verdict][0]}.</b> Middle estimate about ${rm(roundTo(e.mid))}.</p>${scale(e, a, p)}<div class="plan"><div><strong>${rm(p.open)}</strong><small>Open</small></div><div><strong>${rm(p.aim)}</strong><small>Aim</small></div><div><strong>${rm(p.stop)}</strong><small>Stop</small></div></div>` : '<p>Too few similar sales to estimate a price.</p>'}</section>
+  <p class="soft" style="margin:0">Asking price</p><div class="big">${rm(a)}</div></section>
+  ${d ? `<section class="verdict" data-v="${callOf(d)[1]}">${adviceTop(e, a, d)}${planBox(d)}${d.call === 'over' ? homesButton : ''}</section>${moneyBox(d, a)}` : `<section><p>Too few similar sales to estimate a price.</p>${budgetLine(a)}</section>`}
   <section><h2>Asking price history</h2><table><tbody>${[...h.asks].reverse().map(([d, v]) => `<tr><td>${esc(d)}</td><td class="num">${rm(v)}</td></tr>`).join('')}</tbody></table>
   <div class="grid" style="margin-top:14px">${field('na', 'New asking price (RM)', '')}<button id="addask">Add price</button></div><p class="soft" style="margin-top:10px">Check the listing every week or two. A seller who cuts the price is more open to an offer.</p></section>
   <section><h2>${n ? `${n} new sale${n > 1 ? 's' : ''} since you last looked` : 'Latest sales in this scheme'}</h2><table><tbody>${latest.map((s) => `<tr><td>${month(s[S.ym])}</td><td class="num">${Math.round(s[S.area] * SQFT).toLocaleString()} sq ft</td><td class="num">${rm(s[S.price])}</td></tr>`).join('')}</tbody></table></section>
@@ -246,14 +313,28 @@ function home(id) {
 /* Budget */
 function budget() {
   const b = st.budget;
-  view.innerHTML = `<section><h1>How much home can I afford?</h1><p>These numbers stay on your phone.</p><div class="grid">
+  view.innerHTML = `<section><h1>How much home can I afford?</h1><p>The app uses these numbers to judge every home you check. They stay on your phone.</p><div class="grid">
   ${field('income', 'Monthly take-home pay (RM)', b.income)}${field('debts', 'Monthly loan payments now (RM)', b.debts, 'Car, study, cards')}${field('savings', 'Savings for the purchase (RM)', b.savings, 'Keep an emergency fund out of this', 'wide')}</div>
   <details style="margin-top:14px"><summary>Assumptions you can change</summary><div class="grid">
   ${field('rate', 'Loan interest (% a year)', b.rate, 'Our assumption. Use your bank’s quote')}${field('years', 'Loan length (years)', b.years)}${field('loanPct', 'Bank lends (% of price)', b.loanPct)}${field('dsr', 'Pay used for all loans (%)', b.dsr, 'Lower is safer')}${field('extras', 'Repairs, valuation, moving (RM)', b.extras, 'Our rough guess')}
   <label for="year">Year you sign the SPA<select id="year">${opts([[2026, '2026'], [2027, '2027 to 2030'], [2031, 'Later']], b.year)}</select></label>
-  <label class="tick wide"><input type="checkbox" id="firstHome"${b.firstHome ? ' checked' : ''}>This is my first home and I am a Malaysian citizen</label></div></details></section><div id="bout"></div>`;
+  <label class="tick wide"><input type="checkbox" id="firstHome"${b.firstHome ? ' checked' : ''}>This is my first home and I am a Malaysian citizen</label></div></details><button class="main full" id="calc" style="margin-top:14px">Work out my budget</button></section><div id="bout"></div>`;
   view.firstElementChild.addEventListener('input', () => { for (const k of ['income', 'debts', 'savings', 'rate', 'years', 'loanPct', 'dsr', 'extras', 'year']) b[k] = $('#' + k).value; b.firstHome = $('#firstHome').checked; save(); bout(); });
+  $('#calc').addEventListener('click', () => { bout(); reveal($('#bout')); if (myBudget()) toast('Budget saved and in use'); });
   bout();
+}
+// How many schemes have a middle price this budget can pay.
+function reach(b) {
+  const all = D.schemes.map((s, i) => midOf(i, 'all')).filter((r) => r && !r.thin), can = all.filter((r) => assess(r.m, b).fits), isl = can.filter((r) => island(r.i)).length;
+  return `<p>You can afford the middle price in <b>${can.length} of ${all.length}</b> active schemes: ${isl} on the island and ${can.length - isl} on the mainland.</p>`;
+}
+// Real changes and what each would do to the highest price.
+function raise(b, m) {
+  const tries = [];
+  if (b.debts > 0) tries.push([`Clear your current loans (${rm(b.debts)} a month)`, { ...b, debts: 0 }]);
+  tries.push(['Save another RM 10,000', { ...b, savings: b.savings + 10000 }], ['Add RM 500 a month of pay, such as a joint buyer', { ...b, income: b.income + 500 }]);
+  const rows = tries.map(([t, x]) => [t, maxPrice(x).max - m.max]);
+  return `<section><h2>What would raise your limit</h2><table><tbody>${rows.map(([t, v]) => `<tr><td>${t}</td><td class="num">${v > 0 ? '+ ' + rm(v) : 'no change'}</td></tr>`).join('')}</tbody></table></section>`;
 }
 function bout() {
   const b = budgetNow(), box = $('#bout');
@@ -262,13 +343,13 @@ function bout() {
   const m = maxPrice(b);
   if (!m.max) { box.innerHTML = `<section class="verdict"><h2>Not ready yet, and that is useful to know</h2><p>${m.limit === 'income' ? 'Your current loan payments already use the share of pay you set. Clearing one of them first would help most.' : 'Your savings do not yet cover the down payment and fees.'}</p></section>`; return; }
   const u = upfront(m.max, b), pay = instalment(u.loan, b.rate, b.years), up = instalment(u.loan, b.rate + 1, b.years);
-  box.innerHTML = `<section class="verdict"><p style="margin:0">Your highest price is about</p><div class="big">${rm(m.max)}</div><p style="margin-top:10px">${m.limit === 'income' ? 'Your monthly pay sets this limit, not your savings.' : 'Your savings set this limit, not your pay.'} Offer plans now stop at this price.</p>
-  <div class="acts"><button class="main" id="find">Show homes in my budget</button></div></section>
-  <section><h2>Every month</h2><p>The instalment is about <b>${rm(pay)}</b> for ${b.years} years at ${b.rate}%. If rates rise by 1 point, it becomes about <b>${rm(up)}</b>. Maintenance fees, insurance and assessment tax come on top.</p></section>
+  box.innerHTML = `<section class="verdict"><p style="margin:0">Your highest price is about</p><div class="big">${rm(m.max)}</div><p style="margin-top:10px">${m.limit === 'income' ? 'Your monthly pay sets this limit, not your savings.' : 'Your savings set this limit, not your pay.'} Every home you check is now judged against it.</p>${reach(b)}
+  <div class="acts"><button class="main" data-afford>Show homes I can afford</button></div></section>
+  ${raise(b, m)}<section><h2>Every month</h2><p>The instalment is about <b>${rm(pay)}</b> for ${b.years} years at ${b.rate}%. If rates rise by 1 point, it becomes about <b>${rm(up)}</b>. Maintenance fees, insurance and assessment tax come on top.</p></section>
   <section><h2>Cash you need at the start</h2><table><tbody>${[['Down payment', u.down], ['Lawyer’s fees with 8% tax, at most', u.legal], ['Stamp duty on the transfer', u.duty.transfer], ['Stamp duty on the loan', u.duty.loan], ['Repairs, valuation, moving', u.extras]].map(([t, v]) => `<tr><td>${t}</td><td class="num">${rm(v)}</td></tr>`).join('')}<tr class="sum"><td>Total</td><td class="num">${rm(u.total)}</td></tr></tbody></table>
   ${u.duty.saved ? `<p style="margin-top:12px">First-home relief saves you about ${rm(u.duty.saved)} in stamp duty.</p>` : ''}${b.year >= 2027 && b.year <= 2030 && b.firstHome ? '<p class="soft">The relief for 2027 to 2030 is as announced in Budget 2027. Ask your lawyer to confirm it before you sign.</p>' : ''}
   <p class="soft">This is an estimate, not a loan approval. Banks use their own rules. Rates checked on ${RATES.checked}.</p></section>`;
-  $('#find').addEventListener('click', () => { st.find.max = m.max; st.find.q = ''; save(); go('explore'); });
+  
 }
 
 /* Guide */
@@ -277,11 +358,14 @@ function learn() {
   <section><h2>What this app cannot do for you</h2><p>It has never seen the home. Before you sign, three things still need real people: one proper viewing, your own lawyer’s title search, and the bank’s valuation. If going out is hard, choose one or two final homes and visit only those.</p></section>
   <section><h2>Words you will meet</h2>${TERMS.map(([t, d]) => `<details><summary>${t}</summary><p>${d}</p></details>`).join('')}</section>
   <section><h2>Where the prices come from</h2><p>Every price is from the <a href="${D.meta.url}" target="_blank" rel="noopener">Open Sales Data</a> of the National Property Information Centre (NAPIC), part of the government’s valuation department. This copy was taken on ${esc(D.meta.retrieved)}.</p>
-  <ul><li>It does not hold every sale, and new sales can take months to appear.</li><li>Some low prices may be transfers within a family, not market sales. Middle prices reduce their effect.</li><li>It holds no asking prices. You type those in from a listing.</li><li>NAPIC has not reviewed or approved this app. This is not a valuation or financial advice.</li></ul></section>`;
+  <ul><li>It does not hold every sale, and new sales can take months to appear.</li><li>Some low prices may be transfers within a family, not market sales. Middle prices reduce their effect.</li><li>It holds no asking prices. You type those in from a listing.</li><li>NAPIC has not reviewed or approved this app. This is not a valuation or financial advice.</li></ul><p class="soft">App version: ${VERSION}.</p></section>`;
 }
 
 async function copy(text, done) { try { await navigator.clipboard.writeText(text); toast(done); } catch { toast('Copying is blocked here. Press and hold the text instead'); } }
-view.addEventListener('click', (e) => { const b = e.target.closest('[data-copy]'); if (b) copy($('#' + b.dataset.copy).textContent, 'Copied'); });
+view.addEventListener('click', (e) => {
+  if (e.target.closest('[data-afford]')) { st.find = { ...blank().find, fit: true }; save(); shown = 30; go('explore'); return; }
+  const b = e.target.closest('[data-copy]'); if (b) copy($('#' + b.dataset.copy).textContent, 'Copied');
+});
 
 const go = (h) => { if (location.hash === '#' + h) route(); else location.hash = h; };
 function route() {
@@ -292,8 +376,6 @@ function route() {
   document.querySelectorAll('#tabs a').forEach((a) => (a.dataset.tab === tab ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current')));
 }
 
-let ask; addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); ask = e; $('#install').hidden = false; });
-$('#install').addEventListener('click', async () => { if (ask) { ask.prompt(); await ask.userChoice; ask = null; } $('#install').hidden = true; });
 try { navigator.serviceWorker?.register('sw.js').catch(() => {}); } catch { /* not allowed in a preview frame */ }
 
 load().then(() => { addEventListener('hashchange', route); route(); }, () => { view.innerHTML = '<section><h1>The sale records did not load</h1><p>Check your connection, then try again.</p><button class="main" id="again">Try again</button></section>'; $('#again').addEventListener('click', () => location.reload()); });

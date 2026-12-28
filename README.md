@@ -7,9 +7,9 @@ It is not a valuation, a loan approval, or legal or financial advice.
 ## What it does
 
 - **Prices**: search 2,000+ schemes and see what homes sold for since 2021.
-- **Offer**: enter a listing's size and asking price. Get a likely range, a verdict, an opening offer, a target and a walk-away price, plus messages to copy.
+- **Offer**: enter a listing's size and asking price. The app weighs past sales and your own budget together: whether to pursue it, an opening offer, a target and a walk-away price, the monthly and upfront cost, and messages to copy.
 - **Saved**: log asking-price changes, tick off checks, and see new recorded sales in the same scheme.
-- **Budget**: highest affordable price, monthly instalment and cash needed at the start.
+- **Budget**: highest affordable price, monthly instalment, cash needed at the start, how many schemes are within reach, and what would raise the limit. Every home is judged against it.
 - **Guide**: the buying steps and property terms in plain words.
 
 Homes, notes and budget figures stay in the browser. There is no account and no server.
